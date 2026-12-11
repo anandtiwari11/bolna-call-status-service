@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,6 +16,7 @@ from app.schemas import (
 from app.service import get_call_events, get_call_state, ingest_webhook_event
 
 router = APIRouter()
+DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 
 
 @router.post(
@@ -25,7 +28,7 @@ router = APIRouter()
 )
 async def receive_call_status_webhook(
     payload: WebhookEventRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession,
 ) -> WebhookIngestResponse:
     return await ingest_webhook_event(session, payload)
 
@@ -39,7 +42,7 @@ async def receive_call_status_webhook(
 )
 async def fetch_call_state(
     call_id: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession,
 ) -> CallStateResponse:
     call = await get_call_state(session, call_id)
     if call is None:
@@ -59,7 +62,7 @@ async def fetch_call_state(
 )
 async def fetch_call_events(
     call_id: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession,
 ) -> CallEventsListResponse:
     events = await get_call_events(session, call_id)
     if events is None:
@@ -78,7 +81,7 @@ async def fetch_call_events(
     tags=["system"],
 )
 async def health_check(
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession,
 ) -> HealthResponse:
     try:
         await session.execute(text("SELECT 1"))

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -26,7 +26,7 @@ class WebhookEventRequest(BaseModel):
     def validate_timezone_aware(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("timestamp must include timezone information (e.g. 'Z' or '+00:00')")
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
 
 
 class CallStateResponse(BaseModel):
