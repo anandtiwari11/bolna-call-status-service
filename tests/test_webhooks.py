@@ -83,6 +83,52 @@ async def test_duplicate_event_is_idempotent(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_same_event_id_with_different_payload_is_flagged_as_conflict(
+    client: AsyncClient,
+) -> None:
+    original = make_event(
+        "evt_conflict_1",
+        "call_conflict_1",
+        "completed",
+        "2024-01-15T10:40:00Z",
+        {"duration_sec": 42},
+    )
+    tampered = make_event(
+        "evt_conflict_1",
+        "call_conflict_1",
+        "completed",
+        "2024-01-15T10:40:00Z",
+        {"duration_sec": 999},
+    )
+
+    first = await client.post("/webhooks/call-status", json=original)
+    assert first.json()["conflict"] is False
+
+    # Same event_id, different content: still 200 (so the provider stops retrying),
+    # but flagged, and the stored event and state are not changed.
+    redelivery = await client.post("/webhooks/call-status", json=tampered)
+    assert redelivery.status_code == 200
+    body = redelivery.json()
+    assert body["duplicate"] is True
+    assert body["conflict"] is True
+    assert body["current_state"]["metadata"] == {"duration_sec": 42}
+
+    history = (await client.get("/calls/call_conflict_1/events")).json()
+    assert history["total_events"] == 1
+
+
+@pytest.mark.asyncio
+async def test_identical_redelivery_is_not_a_conflict(client: AsyncClient) -> None:
+    payload = make_event("evt_same_1", "call_same_1", "ringing", "2024-01-15T10:41:00Z")
+
+    await client.post("/webhooks/call-status", json=payload)
+    redelivery = await client.post("/webhooks/call-status", json=payload)
+
+    assert redelivery.json()["duplicate"] is True
+    assert redelivery.json()["conflict"] is False
+
+
+@pytest.mark.asyncio
 async def test_out_of_order_completed_before_in_progress(client: AsyncClient) -> None:
     call_id = "call_ooo_1"
 

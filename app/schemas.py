@@ -48,6 +48,9 @@ class WebhookIngestResponse(BaseModel):
     call_id: str
     duplicate: bool
     applied: bool
+    # True when a redelivery of an existing event_id carried a different payload.
+    # The original event is kept; the new payload is discarded and logged.
+    conflict: bool = False
     current_state: CallStateResponse
 
 

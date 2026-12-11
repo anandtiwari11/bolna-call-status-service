@@ -40,6 +40,8 @@ class CallEvent(Base):
     applied: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false"
     )
+    # SHA-256 of the canonical payload. NULL only for rows created before migration 0002.
+    payload_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

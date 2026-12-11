@@ -84,7 +84,7 @@ Two PostgreSQL tables updated inside a **single ACID transaction** per webhook:
 
 - `call_events.event_id` is the `PRIMARY KEY`.
 - Ingestion starts with `INSERT INTO call_events (...) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`.
-- If no row is returned, the event was already processed: `calls` is untouched, `event_count` is not incremented, and the endpoint returns **`200 OK`** with `{"duplicate": true, "applied": false, "current_state": ...}`.
+- If no row is returned, the event was already processed: `calls` is untouched, `event_count` is not incremented, and the endpoint returns **`200 OK`** with `{"duplicate": true, "applied": false, "conflict": false, "current_state": ...}`. If the redelivered content differs from the stored event, `conflict` is `true` (see Known Gaps).
 - Returning `200 OK` (rather than `409 Conflict`) follows standard telephony webhook conventions (Twilio, Plivo, Exotel) so providers stop retrying already-processed deliveries.
 - Under concurrent duplicate bursts, PostgreSQL serializes conflicting inserts on the `event_id` unique index: exactly one request processes the event and the rest wait until commit, then cleanly return the idempotent duplicate response.
 
@@ -120,7 +120,7 @@ At high call volumes, telephony providers impose strict webhook ack timeouts (of
 ## Known Gaps & Tradeoffs
 
 - **No webhook authentication / HMAC verification**: Left out to keep local testing frictionless; in production, provider-specific signature verification (e.g., `X-Twilio-Signature`) would sit at the router/middleware layer.
-- **Same `event_id` with conflicting payload**: Currently treated as an idempotent duplicate (`200 OK`). In production, storing a SHA-256 payload hash on `call_events` would let us flag or alert on mismatched redeliveries.
+- **Same `event_id` with conflicting payload**: Detected, not silently ignored. Each `call_events` row stores a SHA-256 fingerprint of its canonical payload. A redelivery with the same `event_id` but a different fingerprint returns `200 OK` with `"conflict": true` and logs a warning. The original event is kept and the new payload is discarded. We return `200` rather than `409` because providers retry on non-2xx responses, so a `409` would cause a retry loop. Rows created before migration `0002` have no fingerprint, so they can't be compared and are never flagged.
 - **Metadata on `calls` reflects the winning event only**: Keeping `calls.metadata` equal to the winning event's metadata guarantees strict order-independence without re-aggregating. Per-event metadata from earlier stages (e.g., caller info on `initiated`) remains queryable via `GET /calls/{call_id}/events`.
 - **Table growth & observability**: `call_events` will grow continuously and should be range-partitioned by `received_at` (with archival/retention policies) at scale, alongside Prometheus/OpenTelemetry metrics for duplicate rates, out-of-order rates, and ingestion latency.
 

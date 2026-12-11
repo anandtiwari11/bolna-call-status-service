@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from typing import Any
@@ -20,11 +21,11 @@ logger = logging.getLogger(__name__)
 _INSERT_EVENT_SQL = text(
     """
     INSERT INTO call_events (
-        event_id, call_id, status, status_rank, event_timestamp, metadata, applied
+        event_id, call_id, status, status_rank, event_timestamp, metadata, applied, payload_hash
     )
     VALUES (
         :event_id, :call_id, :status, :status_rank, :event_timestamp,
-        CAST(:metadata AS jsonb), FALSE
+        CAST(:metadata AS jsonb), FALSE, :payload_hash
     )
     ON CONFLICT (event_id) DO NOTHING
     RETURNING event_id
@@ -41,7 +42,8 @@ _FETCH_CALL_BY_EVENT_ID_SQL = text(
         c.metadata,
         c.event_count,
         c.created_at,
-        c.updated_at
+        c.updated_at,
+        e.payload_hash AS stored_payload_hash
     FROM calls c
     JOIN call_events e ON e.call_id = c.call_id
     WHERE e.event_id = :event_id
@@ -147,11 +149,26 @@ def _row_to_call_state(row: Any) -> CallStateResponse:
     )
 
 
+def _payload_fingerprint(payload: WebhookEventRequest) -> str:
+    """SHA-256 over the canonical JSON form of the payload.
+
+    Timestamps are already normalised to UTC by the schema and keys are sorted,
+    so two deliveries with the same content always produce the same fingerprint.
+    """
+    canonical = json.dumps(
+        payload.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 async def ingest_webhook_event(
     session: AsyncSession, payload: WebhookEventRequest
 ) -> WebhookIngestResponse:
     rank = status_rank(payload.status)
     metadata_json = json.dumps(payload.metadata)
+    fingerprint = _payload_fingerprint(payload)
 
     async with session.begin():
         inserted = await session.execute(
@@ -163,6 +180,7 @@ async def ingest_webhook_event(
                 "status_rank": rank,
                 "event_timestamp": payload.timestamp,
                 "metadata": metadata_json,
+                "payload_hash": fingerprint,
             },
         )
         inserted_event_id = inserted.scalar_one_or_none()
@@ -174,17 +192,32 @@ async def ingest_webhook_event(
                     {"event_id": payload.event_id},
                 )
             ).one()
-            logger.info(
-                "Duplicate webhook ignored: event_id=%s call_id=%s current_status=%s",
-                payload.event_id,
-                existing_row.call_id,
-                existing_row.status,
+
+            # NULL means the original row predates fingerprinting, so we cannot tell.
+            conflict = (
+                existing_row.stored_payload_hash is not None
+                and existing_row.stored_payload_hash != fingerprint
             )
+            if conflict:
+                logger.warning(
+                    "Conflicting redelivery: event_id=%s call_id=%s differs from stored payload; "
+                    "keeping original",
+                    payload.event_id,
+                    existing_row.call_id,
+                )
+            else:
+                logger.info(
+                    "Duplicate webhook ignored: event_id=%s call_id=%s current_status=%s",
+                    payload.event_id,
+                    existing_row.call_id,
+                    existing_row.status,
+                )
             return WebhookIngestResponse(
                 event_id=payload.event_id,
                 call_id=existing_row.call_id,
                 duplicate=True,
                 applied=False,
+                conflict=conflict,
                 current_state=_row_to_call_state(existing_row),
             )
 
