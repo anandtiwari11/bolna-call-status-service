@@ -126,6 +126,17 @@ At high call volumes, telephony providers impose strict webhook ack timeouts (of
 
 ---
 
+## Postman Collection
+
+Import [`postman_collection.json`](./postman_collection.json) into Postman.
+
+- Collection variable `baseUrl` defaults to `http://127.0.0.1:8000`
+- Folder **2. Out-of-order demo** walks through completed-first → late in-progress → identical duplicate → conflicting redelivery
+- Folder **3. Query call state** fetches current state and the audit timeline
+- Built-in Postman tests assert the expected `duplicate` / `applied` / `conflict` flags
+
+---
+
 ## Running Tests & Linting
 
 Tests run against a real PostgreSQL database (no mocked DB) and cover:

@@ -1,0 +1,467 @@
+{
+  "info": {
+    "_postman_id": "b0lna-call-status-service-001",
+    "name": "Bolna Call Status Service",
+    "description": "Idempotent, out-of-order-resilient call status webhook API.\n\nSetup:\n1. Start the service: `docker compose up --build`\n2. Import this collection into Postman\n3. Run requests in folder order for the demo scenarios\n\nCollection variable `baseUrl` defaults to http://127.0.0.1:8000 (use 8001 if you mapped Docker that way).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "callId",
+      "value": "call_postman_demo"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health",
+      "item": [
+        {
+          "name": "GET /health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Database connected', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ok');",
+                  "  pm.expect(body.database).to.eql('connected');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["health"]
+            },
+            "description": "Liveness check verifying PostgreSQL connectivity."
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Out-of-order demo (run in order)",
+      "item": [
+        {
+          "name": "2a. POST completed first (applied)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Applied completed', () => {",
+                  "  pm.expect(body.duplicate).to.eql(false);",
+                  "  pm.expect(body.applied).to.eql(true);",
+                  "  pm.expect(body.conflict).to.eql(false);",
+                  "  pm.expect(body.current_state.status).to.eql('completed');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_pm_002\",\n  \"call_id\": \"{{callId}}\",\n  \"status\": \"completed\",\n  \"timestamp\": \"2024-01-15T10:30:00Z\",\n  \"metadata\": {\n    \"duration_sec\": 42,\n    \"provider\": \"demo\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            },
+            "description": "Completed arrives first (out of order). Should apply and set current status to completed."
+          }
+        },
+        {
+          "name": "2b. POST in-progress late (not applied)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Late in-progress does not regress state', () => {",
+                  "  pm.expect(body.duplicate).to.eql(false);",
+                  "  pm.expect(body.applied).to.eql(false);",
+                  "  pm.expect(body.current_state.status).to.eql('completed');",
+                  "  pm.expect(body.current_state.event_count).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_pm_001\",\n  \"call_id\": \"{{callId}}\",\n  \"status\": \"in-progress\",\n  \"timestamp\": \"2024-01-15T10:29:18Z\",\n  \"metadata\": {\n    \"answered\": true\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            },
+            "description": "Late in-progress arrives after completed. Stored in audit log with applied=false; current state stays completed."
+          }
+        },
+        {
+          "name": "2c. POST identical duplicate",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Identical redelivery is duplicate only', () => {",
+                  "  pm.expect(body.duplicate).to.eql(true);",
+                  "  pm.expect(body.applied).to.eql(false);",
+                  "  pm.expect(body.conflict).to.eql(false);",
+                  "  pm.expect(body.current_state.event_count).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_pm_002\",\n  \"call_id\": \"{{callId}}\",\n  \"status\": \"completed\",\n  \"timestamp\": \"2024-01-15T10:30:00Z\",\n  \"metadata\": {\n    \"duration_sec\": 42,\n    \"provider\": \"demo\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            },
+            "description": "Exact redelivery of evt_pm_002. Should return duplicate=true, conflict=false."
+          }
+        },
+        {
+          "name": "2d. POST conflicting redelivery (same event_id)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Conflicting payload is flagged', () => {",
+                  "  pm.expect(body.duplicate).to.eql(true);",
+                  "  pm.expect(body.conflict).to.eql(true);",
+                  "  pm.expect(body.current_state.metadata.duration_sec).to.eql(42);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_pm_002\",\n  \"call_id\": \"{{callId}}\",\n  \"status\": \"completed\",\n  \"timestamp\": \"2024-01-15T10:30:00Z\",\n  \"metadata\": {\n    \"duration_sec\": 999,\n    \"provider\": \"demo\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            },
+            "description": "Same event_id with different metadata. Returns conflict=true; original payload is kept."
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Query call state",
+      "item": [
+        {
+          "name": "GET /calls/{call_id}",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Current state is completed', () => {",
+                  "  pm.expect(body.status).to.eql('completed');",
+                  "  pm.expect(body.is_terminal).to.eql(true);",
+                  "  pm.expect(body.last_event_id).to.eql('evt_pm_002');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/calls/{{callId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["calls", "{{callId}}"]
+            },
+            "description": "Fetch the current authoritative state of the demo call."
+          }
+        },
+        {
+          "name": "GET /calls/{call_id}/events",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Audit timeline has both unique events', () => {",
+                  "  pm.expect(body.total_events).to.eql(2);",
+                  "  pm.expect(body.current_status).to.eql('completed');",
+                  "  const byId = Object.assign({}, ...body.events.map(e => ({ [e.event_id]: e })));",
+                  "  pm.expect(byId.evt_pm_001.applied).to.eql(false);",
+                  "  pm.expect(byId.evt_pm_002.applied).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/calls/{{callId}}/events",
+              "host": ["{{baseUrl}}"],
+              "path": ["calls", "{{callId}}", "events"]
+            },
+            "description": "Chronological audit timeline of unique events, including stale out-of-order ones."
+          }
+        },
+        {
+          "name": "GET /calls/{call_id} (not found)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/calls/does-not-exist",
+              "host": ["{{baseUrl}}"],
+              "path": ["calls", "does-not-exist"]
+            },
+            "description": "Unknown call_id returns 404."
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. In-order lifecycle (optional)",
+      "item": [
+        {
+          "name": "4a. initiated",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_life_1\",\n  \"call_id\": \"call_lifecycle_1\",\n  \"status\": \"initiated\",\n  \"timestamp\": \"2024-01-15T11:00:00Z\",\n  \"metadata\": { \"from\": \"+15551234567\" }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        },
+        {
+          "name": "4b. ringing",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_life_2\",\n  \"call_id\": \"call_lifecycle_1\",\n  \"status\": \"ringing\",\n  \"timestamp\": \"2024-01-15T11:00:02Z\",\n  \"metadata\": {}\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        },
+        {
+          "name": "4c. in-progress",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_life_3\",\n  \"call_id\": \"call_lifecycle_1\",\n  \"status\": \"in-progress\",\n  \"timestamp\": \"2024-01-15T11:00:08Z\",\n  \"metadata\": { \"answered\": true }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        },
+        {
+          "name": "4d. completed",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_life_4\",\n  \"call_id\": \"call_lifecycle_1\",\n  \"status\": \"completed\",\n  \"timestamp\": \"2024-01-15T11:02:00Z\",\n  \"metadata\": { \"duration_sec\": 112 }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Validation errors",
+      "item": [
+        {
+          "name": "Invalid status (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 422', () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_bad_1\",\n  \"call_id\": \"call_bad\",\n  \"status\": \"unknown-status\",\n  \"timestamp\": \"2024-01-15T10:00:00Z\",\n  \"metadata\": {}\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        },
+        {
+          "name": "Naive timestamp without timezone (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 422', () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt_bad_2\",\n  \"call_id\": \"call_bad\",\n  \"status\": \"initiated\",\n  \"timestamp\": \"2024-01-15T10:00:00\",\n  \"metadata\": {}\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/call-status",
+              "host": ["{{baseUrl}}"],
+              "path": ["webhooks", "call-status"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
